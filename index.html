@@ -2935,6 +2935,48 @@ function proEvents(E,rows,upd,emit){
   if(b.started&&sw&&sw.plan)emit('ENTRY',`PRO SWING ${proNm(sw.dom)} @ ${f(E.px)} · E ${f(sw.plan.entry)} · SL ${f(sw.plan.sl)} · TP1 ${f(sw.plan.t1.p)} · TP2 ${f(sw.plan.t2.p)}`,{kind:'ENTRY',dir:sw.dom,tf:'15m'},true);
   if(b.ended)emit('BATAL','PRO SWING entry tidak lagi valid',null,false);
 }
+/* ===== LOAD CEPAT r11.1 · paralel + progresif (live mulai begitu TF inti siap) =====
+   Sebelumnya: 8 TF dimuat satu per satu dan LIVE baru tampil setelah semuanya selesai.
+   Sekarang: 1m/5m/15m/1h dimuat bersamaan → live langsung jalan; 4h, 1d, dan tick 30s/15s menyusul di latar belakang.
+   Pembatas kredit (slot) tetap berlaku, jadi aman untuk Twelve Data. TF yang gagal masuk E.miss dan dicoba ulang otomatis. */
+const lvLoadOrig=lvLoad,bbRowsOrig=bbRows;
+lvLoad=async function(E){
+  const sym=E.sym,useT=BN.ok(sym);if(E.dead)return;
+  const say=m=>{if(sym===S.sym&&$('#bbm'))$('#bbm').textContent=m};
+  try{if(typeof useCr==='function'&&useCr(0)+7>CRL()-30){E.err='Kredit harian hampir habis: live tidak dimulai untuk '+sym;E.loading=false;return}}catch(e){}
+  const tsP=useT?tsEnsure(Object.keys(LVS).filter(s=>BN.ok(s)),[15,30]).catch(()=>{}):Promise.resolve();
+  const L={},miss={},errs={},core=['1m','5m','15m','1h'],late=['4h','1d'],tk=useT?['30s','15s']:[],total=core.length+late.length;
+  E.L=L;E.miss=miss;
+  const one=async t=>{
+    if(E.dead)return false;
+    try{if(TFMS[t]<6e4)await tsP;const d=await tdS(sym,t);if(E.dead)return false;L[t]=lvMake(t,d);return true}
+    catch(e){errs[t]=e.message;miss[t]=e.message;return false}
+  };
+  const prog=()=>say(`LIVE · memuat ${sym} ${Object.keys(L).filter(t=>TFMS[t]>=6e4).length}/${total}…`);
+  prog();
+  await Promise.all(core.map(async t=>{await one(t);prog()}));
+  if(E.dead)return;
+  const d1=L['1m']||L['5m']||L['15m']||L['1h'];
+  if(!d1){const k=Object.keys(errs).find(t=>TFMS[t]>=6e4)||Object.keys(errs)[0];E.err=k?`${k}: ${errs[k]}`:'data kosong';E.loading=false;
+    if(sym===S.sym&&$('#bbm'))$('#bbm').innerHTML=`<div class="hint warn">LIVE ${esc(sym)} gagal memuat: ${esc(E.err)}</div>`;return}
+  Object.keys(miss).forEach(t=>{if(L[t])delete miss[t]});
+  E.px=d1.lv?d1.lv.c:d1.d[d1.d.length-1].c;E.pxT=Date.now();E.ready=true;E.loading=false;E.ev=-1;
+  E.feed=useT?'Binance WebSocket · real-time':'polling ±5 detik (tick gratis hanya XAU/XAG/XPT/BTC/ETH)';
+  /* TF lambat menyusul di latar belakang; lvEval otomatis memakainya begitu tersedia */
+  await Promise.all(late.concat(tk).map(async t=>{const ok=await one(t);if(ok)delete miss[t]}));
+  E.ev=-1;
+};
+bbRows=async function(sym,useT,onP){
+  const n=clamp(+($('#swl')?$('#swl').value:5)||5,2,15),load=['1d','4h','1h','15m','5m','1m'].concat(useT?['30s','15s']:[]),D={},A={},miss={};
+  if(useT)try{await tsEnsure([sym],[15,30])}catch(e){}
+  let err=null;
+  await Promise.all(load.map(async t=>{try{D[t]=await tdS(sym,t);if(onP)onP(t)}catch(e){if(TFMS[t]<6e4)miss[t]=e.message;else if(!err)err=`${t}: ${e.message}`}}));
+  if(err)return{rows:[],miss,err};
+  load.forEach(t=>{if(D[t])A[t]=analyze(D[t],n)});
+  const sv=[S.M,S.K],rows=[];
+  try{['15s','30s','1m','5m','15m','1h','4h','1d'].forEach(t=>{if(!D[t])return;const c=D[t],htf=HTF[t]&&A[HTF[t]]?A[HTF[t]].trend:null;let sg=null,K=null;try{sg=buildSignal(c,A[t],htf,c.px,{sym})}catch(e){}try{K=crtFor(c,{bt:true,sym})}catch(e){}const x=bbSmc(sym,c,A[t],{sg,K,htf,tf:t,px:c.px,closed:true});if(x)rows.push(x)})}finally{S.M=sv[0];S.K=sv[1]}
+  return{rows,miss,err:null};
+};
 </script>
 </body>
 </html>
